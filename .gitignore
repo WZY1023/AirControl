@@ -1,0 +1,13 @@
+*.app/
+*.dmg
+*.zip
+*.o
+*.dSYM/
+.DS_Store
+.build/
+*.xcuserstate
+*.local
+*.plist
+!Info.plist
+*.log
+.env*

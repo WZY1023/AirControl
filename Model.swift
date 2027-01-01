@@ -1,0 +1,399 @@
+import AppKit
+import Darwin
+import ServiceManagement
+
+func key(_ name: String) -> UInt32 {
+    name.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
+}
+
+func readSMC(_ name: String, _ type: String) -> Int32 {
+    smcRead(key(name), key(type))
+}
+
+let labels = [
+    "TC0F":"CPU 核心", "TC0E":"CPU", "TC0P":"CPU 邻近",
+    "TC1C":"CPU 核心 1", "TC2C":"CPU 核心 2", "TC3C":"CPU 核心 3", "TC4C":"CPU 核心 4",
+    "TCGC":"集成显卡", "TG0D":"独立显卡", "TG0P":"显卡邻近",
+    "TB0T":"电池", "TB1T":"电池 1", "TB2T":"电池 2", "TM0P":"内存",
+    "Th1H":"散热器 1", "Th2H":"散热器 2", "TaLC":"左侧进风", "TaRC":"右侧进风"
+]
+
+struct Point: Codable, Identifiable {
+    var id = UUID()
+    var temperature: Int
+    var percent: Int
+}
+
+struct Curve: Codable, Identifiable {
+    var id = UUID().uuidString
+    var name = ""
+    var source = "TC0F"
+    var points = [Point(temperature:45,percent:0), Point(temperature:65,percent:35),
+                  Point(temperature:80,percent:75), Point(temperature:90,percent:100)]
+
+    func value(_ t: Double) -> Double {
+        guard let upper = points.firstIndex(where: { Double($0.temperature) >= t })
+        else { return Double(points.last!.percent) }
+        if upper == 0 { return Double(points[0].percent) }
+        let a = points[upper-1], b = points[upper]
+        return Double(a.percent) + Double(b.percent-a.percent) *
+            (t-Double(a.temperature))/Double(b.temperature-a.temperature)
+    }
+}
+
+struct Variable: Codable, Identifiable {
+    var id = UUID()
+    var name = ""
+    var percent = false
+    var inputs = Set<String>()
+    var token: String { id.uuidString }
+}
+
+struct Preset: Identifiable, Codable {
+    var id = UUID().uuidString
+    var name: String
+    var outputs: [String]
+    var seconds: Int
+}
+
+struct Settings: Codable {
+    var curves = [Curve]()
+    var variables = [Variable]()
+    var outputs: [String]
+    var presets = [Preset]()
+    var windowSeconds = 5
+    var selectedID = ""
+
+    init() {
+        func curve(_ name: String, _ source: String, _ nodes: [(Int,Int)]) -> Curve {
+            Curve(name:name,source:source,points:nodes.map { Point(temperature:$0.0,percent:$0.1) })
+        }
+        let cpuQuiet = curve("CPU 静音","TC0F",[(55,0),(65,10),(75,30),(82,55),(87,80),(90,100)])
+        let gpuQuiet = curve("GPU 静音","TG0D",[(50,0),(60,10),(70,30),(78,55),(85,80),(90,100)])
+        let cpuCool = curve("CPU 降温","TC0F",[(40,0),(50,20),(60,40),(70,65),(80,90),(85,100)])
+        let gpuCool = curve("GPU 降温","TG0D",[(40,0),(50,25),(60,50),(70,75),(80,100)])
+        curves = [cpuQuiet,cpuCool,gpuQuiet,gpuCool]
+        let quiet = Variable(name:"静音",percent:true,inputs:[cpuQuiet.id,gpuQuiet.id])
+        let cool = Variable(name:"降温",percent:true,inputs:[cpuCool.id,gpuCool.id])
+        variables = [quiet,cool]
+        presets = [quiet,cool].map { Preset(name:$0.name,outputs:[$0.token,$0.token],seconds:5) }
+        outputs = presets[1].outputs
+        selectedID = presets[1].id
+    }
+
+    static func load(_ data: Data, legacyWindow: Int = 5) -> Settings {
+        let decoder = JSONDecoder()
+        if let saved = try? decoder.decode(Settings.self,from:data) { return saved }
+        struct Legacy: Decodable {
+            struct OldCurve: Decodable {
+                let id: String?
+                let name: String?
+                let source: String
+                let points: [Point]
+            }
+            let curves: [OldCurve]
+            let variables: [Variable]
+            let outputs: [String]
+        }
+        var settings = Settings()
+        guard let old = try? decoder.decode(Legacy.self,from:data),
+              old.curves.count >= 2, old.outputs.count == 2 else { return settings }
+        let names = ["左曲线","右曲线"]
+        settings.presets = []
+        settings.selectedID = ""
+        settings.curves = old.curves.enumerated().map { i, curve in
+            let token = curve.id ?? names[i]
+            return Curve(id:token,name:curve.name ?? token,source:curve.source,points:curve.points)
+        }
+        settings.variables = old.variables
+        settings.outputs = old.outputs.enumerated().map { i, token in
+            token.isEmpty ? settings.curves[i].id : token
+        }
+        settings.windowSeconds = legacyWindow
+        for name in ["静音","降温"] {
+            guard let mix = old.variables.first(where:{$0.percent && $0.name == name}) else { continue }
+            let preset = Preset(name:name,outputs:[mix.token,mix.token],seconds:legacyWindow)
+            settings.presets.append(preset)
+            if preset.outputs == settings.outputs { settings.selectedID = preset.id }
+        }
+        return settings
+    }
+
+    var activePreset: Preset? {
+        presets.first { $0.id == selectedID && $0.outputs == outputs && $0.seconds == windowSeconds }
+    }
+
+    mutating func select(_ preset: Preset) {
+        selectedID = preset.id
+        outputs = preset.outputs
+        windowSeconds = preset.seconds
+    }
+
+    mutating func save(_ preset: Preset) {
+        if let index = presets.firstIndex(where:{$0.id == preset.id}) {
+            presets[index] = preset
+        } else {
+            presets.append(preset)
+        }
+        select(preset)
+    }
+
+    func referenced(_ token: String) -> Bool {
+        outputs.contains(token) || presets.contains{$0.outputs.contains(token)} ||
+            curves.contains{$0.source == token} ||
+            variables.contains{$0.inputs.contains(token)}
+    }
+
+    func evaluate(_ temperatures: [String:Double]) -> [String:Double] {
+        var results = temperatures
+        func combine(_ variable: Variable) {
+            let inputs = variable.inputs.compactMap { results[$0] }
+            if inputs.count == variable.inputs.count { results[variable.token] = inputs.max() }
+        }
+        for variable in variables where !variable.percent { combine(variable) }
+        for curve in curves {
+            if let temperature = results[curve.source] {
+                results[curve.id] = curve.value(temperature)
+            }
+        }
+        for variable in variables where variable.percent { combine(variable) }
+        return results
+    }
+}
+
+struct Fan {
+    var minimum: Int32 = 0
+    var maximum: Int32 = 0
+    var actual: Int32 = 0
+    var target: Int32 = 0
+    var manual = false
+    var valid: Bool { minimum > 0 && maximum > minimum && actual >= 0 }
+    func rpm(_ percent: Double) -> Int32 {
+        minimum + Int32((Double(maximum-minimum)*percent/100).rounded())
+    }
+}
+
+let sides = ["左风扇","右风扇"]
+
+struct OutputWindow {
+    private var samples: [(time: TimeInterval, values: [Double])] = []
+
+    mutating func reset() {
+        samples.removeAll()
+    }
+
+    mutating func apply(_ values: [Double], seconds: Int, now: TimeInterval,
+                        hot: Bool) -> [Double] {
+        if hot || seconds == 0 {
+            reset()
+            return hot ? [100,100] : values
+        }
+        samples.removeAll { now - $0.time >= Double(seconds) }
+        samples.append((now,values))
+        return values.indices.map { index in
+            samples.reduce(0.0) { $0 + $1.values[index] } / Double(samples.count)
+        }
+    }
+}
+
+final class Model: ObservableObject {
+    @Published var settings: Settings {
+        didSet {
+            UserDefaults.standard.set(try? JSONEncoder().encode(settings), forKey:"settings")
+            evaluate()
+        }
+    }
+    @Published var fans = [Fan(),Fan()]
+    @Published var values = [String:Double]()
+    @Published private(set) var enabled = false
+    @Published private(set) var busy = false
+    private var window = OutputWindow()
+    @Published var message = ""
+    @Published var sensors = [String]()
+    private var temperatures = [String:Double]()
+    private var connection: Int32 = -1
+    @Published private(set) var loginEnabled = LoginAgent.enabled
+    @Published private(set) var serviceInstalled = FanService.installed
+    private var timer: Timer?
+    private var sleeping = false
+    var statusChanged: (() -> Void)?
+    var ready: Bool { fans.allSatisfy(\.valid) && values["TC0F"] != nil }
+    var hot: Bool { max(values["TC0F"] ?? 0,values["TG0D"] ?? 0) >= 90 }
+    var controlling: Bool { connection >= 0 }
+    var canEnable: Bool { ready && output(0) != nil && output(1) != nil }
+
+    init() {
+        let legacyWindow = UserDefaults.standard.object(forKey:"windowSeconds") as? Int ?? 5
+        let data = UserDefaults.standard.data(forKey:"settings") ?? Data()
+        settings = Settings.load(data,legacyWindow:legacyWindow)
+        UserDefaults.standard.set(try? JSONEncoder().encode(settings),forKey:"settings")
+        if !UserDefaults.standard.bool(forKey:"loginAgentConfigured") && UserDefaults.standard.bool(forKey:"loginConfigured") {
+            let service = SMAppService.mainApp
+            if service.status == .enabled || service.status == .requiresApproval {
+                try? service.unregister()
+            }
+            setLoginEnabled(true)
+        } else if loginEnabled {
+            setLoginEnabled(true)
+        }
+        guard smcOpen() == 0, readSMC("FNum","ui8 ") == 2 else {
+            message = "无法读取 AppleSMC，请从 Finder 启动应用"
+            return
+        }
+        let count = readSMC("#KEY","ui32")
+        for index in 0..<max(0,min(count,4096)) {
+            let code = smcIndex(index)
+            guard code >> 24 == 84 else { continue }
+            let name = String(decoding:withUnsafeBytes(of:code.bigEndian){Array($0)},as:UTF8.self)
+            if readSMC(name,"sp78") != .min { sensors.append(name) }
+        }
+        sensors.sort()
+        refresh()
+        timer = Timer(timeInterval:1,repeats:true) { [weak self] _ in self?.refresh() }
+        RunLoop.main.add(timer!,forMode:.common)
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main) { [weak self] _ in
+            self?.sleeping = true
+            self?.disconnect("已在睡眠前释放控制")
+        }
+        center.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main) { [weak self] _ in
+            self?.sleeping = false
+            self?.refresh()
+        }
+    }
+
+    func name(_ token: String) -> String {
+        if let curve = settings.curves.first(where:{$0.id == token}) { return curve.name }
+        if let variable = settings.variables.first(where:{$0.token == token}) { return variable.name }
+        if let label = labels[token] { return label + " · " + token }
+        return token
+    }
+
+    func customSources(_ percent: Bool) -> [String] {
+        settings.variables.filter{$0.percent == percent}.map(\.token)
+    }
+
+    func options(_ percent: Bool) -> [String] {
+        let sources = percent ? settings.curves.map(\.id) : sensors
+        return sources + customSources(percent)
+    }
+
+    func output(_ index: Int) -> Double? {
+        values[settings.outputs[index]]
+    }
+
+    private func evaluate() {
+        values = settings.evaluate(temperatures)
+    }
+
+    func refresh() {
+        guard !sleeping else { return }
+        let mode = readSMC("FS! ","ui16")
+        for i in 0..<2 {
+            func speed(_ suffix: String) -> Int32 { readSMC("F\(i)"+suffix,"fpe2") }
+            fans[i] = Fan(minimum:speed("Mn"),maximum:speed("Mx"),actual:speed("Ac"),
+                          target:speed("Tg"),manual:mode >= 0 && mode & (1 << i) != 0)
+        }
+        var temperatures = [String:Double]()
+        for sensor in sensors {
+            let value = Double(readSMC(sensor,"sp78"))/256
+            if value > 0 && value <= 125 { temperatures[sensor] = value }
+        }
+        self.temperatures = temperatures
+        evaluate()
+        if controlling {
+            if mode < 0 || !ready { disconnect("读取失败，已释放控制") }
+            else { sendTargets() }
+        }
+        statusChanged?()
+    }
+
+    func setEnabled(_ requested: Bool) {
+        guard !busy, requested != enabled else { return }
+        if !requested {
+            sendTargets(release:true)
+            return
+        }
+        guard canEnable else { message = "请检查两侧的转速来源和传感器读数"; return }
+        if fans.contains(where: { $0.manual }) {
+            let alert = NSAlert()
+            alert.messageText = "已有风扇处于手动模式"
+            alert.informativeText = "请先停止其他风扇控制软件。接管后，关闭开关会将两个风扇恢复为系统自动。"
+            alert.addButton(withTitle:"接管")
+            alert.addButton(withTitle:"取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        message = ""
+        if serviceInstalled {
+            startControl()
+        } else {
+            changeService(install:true)
+        }
+    }
+
+    func setLoginEnabled(_ requested: Bool) {
+        do {
+            try LoginAgent.setEnabled(requested)
+            UserDefaults.standard.set(true,forKey:"loginAgentConfigured")
+            loginEnabled = LoginAgent.enabled
+        } catch {
+            message = "登录项设置失败：\(error.localizedDescription)"
+        }
+    }
+
+    func changeService(install: Bool) {
+        guard !busy, !enabled else { return }
+        busy = true
+        FanService.changeInstallation(install:install) { [weak self] ok in
+            guard let self else { return }
+            self.busy = false
+            self.serviceInstalled = FanService.installed
+            guard ok else { self.message = "控制服务设置未完成，请检查管理员授权"; return }
+            self.message = ""
+            if install && !self.sleeping { self.startControl() }
+        }
+    }
+
+    private func startControl() {
+        do {
+            connection = try FanService.connect()
+            sendTargets()
+        } catch {
+            disconnect("控制服务连接失败，请移除服务后重新启用")
+        }
+    }
+
+    private func sendTargets(release: Bool = false) {
+        guard controlling else { return }
+        var targets = [Int32](repeating:0,count:2)
+        if !release {
+            guard ready, let left = output(0), let right = output(1) else {
+                disconnect("转速来源不可用，已释放控制")
+                return
+            }
+            let smooth = window.apply([left,right],seconds:settings.windowSeconds,
+                                      now:ProcessInfo.processInfo.systemUptime,hot:hot)
+            targets = [fans[0].rpm(smooth[0]), fans[1].rpm(smooth[1])]
+        }
+        var noSignal: Int32 = 1
+        setsockopt(connection,SOL_SOCKET,SO_NOSIGPIPE,&noSignal,4)
+        var timeout = timeval(tv_sec:2,tv_usec:0)
+        setsockopt(connection,SOL_SOCKET,SO_RCVTIMEO,&timeout,socklen_t(MemoryLayout<timeval>.size))
+        let sent = targets.withUnsafeBytes { send(connection,$0.baseAddress,8,0) }
+        let received = targets.withUnsafeMutableBytes { recv(connection,$0.baseAddress,8,MSG_WAITALL) }
+        guard sent == 8, received == 8 else { disconnect("控制中断，请检查风扇模式"); return }
+        if release {
+            disconnect("")
+        } else {
+            for i in 0..<2 { fans[i].target = targets[i] }
+            enabled = true
+        }
+    }
+
+    func disconnect(_ reason: String) {
+        window.reset()
+        enabled = false
+        if controlling { close(connection); connection = -1 }
+        message = reason
+    }
+}
