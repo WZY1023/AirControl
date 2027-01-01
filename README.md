@@ -33,11 +33,13 @@
 
 | 页面 | 用途 |
 | --- | --- |
-| 物理传感器 | 搜索温度键，查看实时读数。CPU 使用 `TC0F`，独显使用 `TG0D`。 |
+| 物理传感器 | 按部件分组，支持搜索名称、分组和 SMC 键。CPU 使用 `TC0F`，独显使用 `TG0D`。 |
 | 自定义传感器 | 取多个温度输入的最大值，例如四个 CPU 核心中的最高温度。 |
 | 自定义曲线 | 将温度映射为转速百分比。节点间线性插值，范围外沿用最近端点。 |
 | 混合控制 | 取多条曲线或已有混合控制的最大输出百分比。 |
 | 风扇控制 | 为左右风扇各自选择曲线或混合控制，设置平滑窗口并保存为预设。 |
+
+传感器由本机 AppleSMC 动态枚举。本机的 45 个 `sp78` 键中，40 个提供温度读数，5 个列在「诊断项」，仅供查看。测点位置参考 [iStat 的 MacBookPro14,3 记录](https://github.com/acidanthera/VirtualSMC/blob/master/Docs/iStat.txt) 和 [SMC 键说明](https://github.com/acidanthera/VirtualSMC/blob/master/Docs/SMCSensorKeys.txt)。
 
 默认有 CPU 和 GPU 各两条曲线。「静音」取两条静音曲线的较高值，「降温」同理。要保存新的组合，选择左右来源和窗口时间后点「新增」。预设引用曲线和混合控制，编辑这些来源会影响所有引用它们的预设。
 
@@ -76,11 +78,13 @@ The script builds an ad hoc signed `风控.app` with a multi-resolution icon. Mo
 
 | Tab | Function |
 | --- | --- |
-| 物理传感器 · Physical sensors | Search live temperatures. The CPU source is `TC0F` and the discrete GPU source is `TG0D`. |
+| 物理传感器 · Physical sensors | Browse by component or search by name, group or SMC key. The CPU source is `TC0F` and the discrete GPU source is `TG0D`. |
 | 自定义传感器 · Custom sensors | Take the maximum of several temperatures, such as the hottest of the four CPU cores. |
 | 自定义曲线 · Curves | Map temperature to a speed percentage. Values interpolate linearly between nodes and hold the nearest endpoint outside the range. |
 | 混合控制 · Mixes | Take the highest percentage from several curves or existing mixes. |
 | 风扇控制 · Fan control | Assign a curve or mix to each fan, set the smoothing window and save a preset. |
+
+The app discovers sensors through AppleSMC. On the tested Mac, 40 of the 45 `sp78` keys supply temperature readings. The other five appear under **诊断项** (Diagnostics) for reference only. Sensor locations follow the [iStat MacBookPro14,3 listing](https://github.com/acidanthera/VirtualSMC/blob/master/Docs/iStat.txt) and [SMC key descriptions](https://github.com/acidanthera/VirtualSMC/blob/master/Docs/SMCSensorKeys.txt).
 
 The four built-in curves cover Quiet and Cooling for both CPU and GPU. Each mix takes the higher of the two matching curve outputs. To save a new combination, set the two sources and smoothing window, then click **新增** (New). Presets reference curves and mixes. Editing a source affects every preset that uses it.
 

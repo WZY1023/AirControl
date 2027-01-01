@@ -10,13 +10,53 @@ func readSMC(_ name: String, _ type: String) -> Int32 {
     smcRead(key(name), key(type))
 }
 
-let labels = [
-    "TC0F":"CPU 核心", "TC0E":"CPU", "TC0P":"CPU 邻近",
-    "TC1C":"CPU 核心 1", "TC2C":"CPU 核心 2", "TC3C":"CPU 核心 3", "TC4C":"CPU 核心 4",
-    "TCGC":"集成显卡", "TG0D":"独立显卡", "TG0P":"显卡邻近",
-    "TB0T":"电池", "TB1T":"电池 1", "TB2T":"电池 2", "TM0P":"内存",
-    "Th1H":"散热器 1", "Th2H":"散热器 2", "TaLC":"左侧进风", "TaRC":"右侧进风"
+enum SensorGroup: String, CaseIterable, Identifiable {
+    case cpu = "处理器"
+    case gpu = "显卡"
+    case cooling = "散热与环境"
+    case battery = "电池"
+    case storage = "固态硬盘"
+    case board = "主板与接口"
+    case enclosure = "机身与掌托"
+    case other = "其他测点"
+    case diagnostic = "诊断项"
+    var id: String { rawValue }
+}
+
+// MacBookPro14,3 positions from iStat, with SMC temperature semantics from VirtualSMC.
+// https://github.com/acidanthera/VirtualSMC/blob/master/Docs/iStat.txt
+// https://github.com/acidanthera/VirtualSMC/blob/master/Docs/SMCSensorKeys.txt
+let sensorCatalog: [String:(group:SensorGroup, name:String)] = [
+    "TC0F":(.cpu,"CPU 芯片（校正）"), "TC0E":(.cpu,"CPU 芯片（估算）"),
+    "TC0P":(.cpu,"CPU 邻近"), "TCXC":(.cpu,"CPU PECI"),
+    "TCSA":(.cpu,"CPU 系统代理"),
+    "TC1C":(.cpu,"CPU 核心 1"), "TC2C":(.cpu,"CPU 核心 2"),
+    "TC3C":(.cpu,"CPU 核心 3"), "TC4C":(.cpu,"CPU 核心 4"),
+    "TCGC":(.gpu,"Intel 集成显卡"), "TG0D":(.gpu,"Radeon 独显芯片"),
+    "TG0F":(.gpu,"独显芯片（校正）"), "TG0P":(.gpu,"独显邻近"),
+    "TGDD":(.gpu,"AMD Radeon 显卡"), "TGVP":(.gpu,"独显显存邻近"),
+    "TA0V":(.cooling,"环境温度（估算）"), "TaLC":(.cooling,"左侧气流"),
+    "TaRC":(.cooling,"右侧气流"), "Th1H":(.cooling,"右侧散热鳍片"),
+    "Th2H":(.cooling,"左侧散热鳍片"),
+    "TB0T":(.battery,"电池最高温度"), "TB1T":(.battery,"电池传感器 1"),
+    "TB2T":(.battery,"电池传感器 2"), "TBXT":(.battery,"电池温度（TB0T 同源）"),
+    "TH0A":(.storage,"SSD 测点 1"), "TH0B":(.storage,"SSD 测点 2"),
+    "TH0C":(.storage,"SSD 测点 3"), "TH0a":(.storage,"SSD 原始测点 1"),
+    "TH0b":(.storage,"SSD 原始测点 2"), "TH0c":(.storage,"SSD 原始测点 3"),
+    "TM0P":(.board,"内存邻近"), "TPCD":(.board,"平台控制器芯片（PCH）"),
+    "TTLD":(.board,"左侧雷雳接口邻近"), "TTRD":(.board,"右侧雷雳接口邻近"),
+    "TW0P":(.board,"无线网卡邻近"),
+    "Ts0P":(.enclosure,"掌托 1"), "Ts1P":(.enclosure,"掌托 2"),
+    "Ts0S":(.enclosure,"机身表面 0（估算）"), "Ts1S":(.enclosure,"机身表面 1（估算）"),
+    "Ts2S":(.enclosure,"机身测点 2（位置待确认）"),
+    "TCTD":(.diagnostic,"CPU 温度趋势"), "TCMc":(.diagnostic,"CPU eDRAM 热指示"),
+    "TH0F":(.diagnostic,"SSD 相对温度（滤波）"), "TH0R":(.diagnostic,"SSD 相对温度"),
+    "TH0x":(.diagnostic,"SSD 最大值")
 ]
+
+func sensorGroup(_ token: String) -> SensorGroup {
+    sensorCatalog[token]?.group ?? .other
+}
 
 struct Point: Codable, Identifiable {
     var id = UUID()
@@ -225,6 +265,7 @@ final class Model: ObservableObject {
     private var window = OutputWindow()
     @Published var message = ""
     @Published var sensors = [String]()
+    private(set) var diagnosticValues = [String:Double]()
     private var controlSensors = [String]()
     private var panelVisible = false
     private var showAllSensors = false
@@ -283,7 +324,7 @@ final class Model: ObservableObject {
     func name(_ token: String) -> String {
         if let curve = settings.curves.first(where:{$0.id == token}) { return curve.name }
         if let variable = settings.variables.first(where:{$0.token == token}) { return variable.name }
-        if let label = labels[token] { return label + " · " + token }
+        if let label = sensorCatalog[token]?.name { return label + " · " + token }
         return token
     }
 
@@ -292,7 +333,7 @@ final class Model: ObservableObject {
     }
 
     func options(_ percent: Bool) -> [String] {
-        let sources = percent ? settings.curves.map(\.id) : sensors
+        let sources = percent ? settings.curves.map(\.id) : sensors.filter { sensorGroup($0) != .diagnostic }
         return sources + customSources(percent)
     }
 
@@ -347,10 +388,16 @@ final class Model: ObservableObject {
             fans[i].manual = mode >= 0 && mode & (1 << i) != 0
         }
         var temperatures = [String:Double]()
+        var diagnostics = [String:Double]()
         for sensor in panelVisible && showAllSensors ? sensors : controlSensors {
             let value = Double(readSMC(sensor,"sp78"))/256
-            if value > 0 && value <= 125 { temperatures[sensor] = value }
+            if sensorGroup(sensor) == .diagnostic {
+                if value > -127 && value <= 125 { diagnostics[sensor] = value }
+            } else if value > 0 && value <= 125 {
+                temperatures[sensor] = value
+            }
         }
+        diagnosticValues = diagnostics
         self.temperatures = temperatures
         evaluate()
         if controlling {

@@ -282,10 +282,19 @@ struct CurveEditor: View {
                             }
                         }
                     }
-                    Section("物理传感器") {
-                        ForEach(model.sensors,id:\.self) { token in
-                            Text(model.name(token)).tag(token)
+                    ForEach(SensorGroup.allCases.filter{$0 != .diagnostic}) { group in
+                        let tokens = model.sensors.filter{sensorGroup($0) == group}
+                        if !tokens.isEmpty {
+                            Section(group.rawValue) {
+                                ForEach(tokens,id:\.self) { token in
+                                    Text(model.name(token)).tag(token)
+                                        .disabled(model.values[token] == nil)
+                                }
+                            }
                         }
+                    }
+                    if sensorGroup(curve.source) == .diagnostic {
+                        Text(model.name(curve.source)).tag(curve.source).disabled(true)
                     }
                 }
                 Text(temperature(model.values[curve.source])).monospacedDigit()
@@ -405,20 +414,61 @@ struct Chart: View {
 struct SensorList: View {
     @ObservedObject var model: Model
     @State private var search = ""
+    @State private var filter: SensorGroup?
+
     var body: some View {
-        TextField("搜索传感器",text:$search)
+        let query = search.trimmingCharacters(in:.whitespacesAndNewlines)
+        let matches = model.sensors.filter { token in
+            let group = sensorGroup(token)
+            return (filter == nil || filter == group) &&
+                (query.isEmpty || model.name(token).localizedCaseInsensitiveContains(query) ||
+                    group.rawValue.localizedCaseInsensitiveContains(query))
+        }
+        HStack {
+            TextField("搜索名称、分组或 SMC 键",text:$search)
+            Picker("分组",selection:$filter) {
+                Text("全部").tag(SensorGroup?.none)
+                ForEach(SensorGroup.allCases.filter{group in model.sensors.contains{sensorGroup($0) == group}}) { group in
+                    Text(group.rawValue).tag(Optional(group))
+                }
+            }.labelsHidden().frame(width:130)
+        }
+        if matches.isEmpty {
+            Text("没有匹配的传感器").foregroundColor(.secondary)
+        }
         ScrollView {
             LazyVStack(spacing:0) {
-                ForEach(model.sensors.filter{search.isEmpty || model.name($0).localizedCaseInsensitiveContains(search)},id:\.self) { token in
-                    HStack {
-                        Text(model.name(token))
-                        Spacer()
-                        Text(temperature(model.values[token])).monospacedDigit()
-                    }.padding(.vertical,6)
-                    Divider()
+                ForEach(SensorGroup.allCases) { group in
+                    let tokens = matches.filter{sensorGroup($0) == group}
+                    if !tokens.isEmpty {
+                        HStack {
+                            Text(group.rawValue).font(.headline)
+                            if group == .diagnostic {
+                                Text("仅供查看").font(.caption).foregroundColor(.secondary)
+                            }
+                            Spacer()
+                        }.padding(.vertical,8)
+                        ForEach(tokens,id:\.self) { token in
+                            HStack {
+                                Text(sensorCatalog[token]?.name ?? "未识别测点")
+                                Text(token).font(.system(.caption,design:.monospaced)).foregroundColor(.secondary)
+                                Spacer()
+                                Text(reading(token)).monospacedDigit()
+                                    .foregroundColor(model.values[token] == nil ? .secondary : .primary)
+                            }.padding(.vertical,6)
+                            Divider()
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func reading(_ token: String) -> String {
+        if sensorGroup(token) == .diagnostic {
+            return model.diagnosticValues[token].map { String(format:"%+.2f °C",$0) } ?? "不可用"
+        }
+        return temperature(model.values[token])
     }
 }
 
@@ -497,11 +547,12 @@ struct VariableEditor: View {
             }.font(.caption)
             ScrollView {
                 let sources = model.options(variable.percent).prefix(while:{$0 != variable.token})
-                ForEach(Array(sources),id:\.self) { token in
+                let legacy = variable.inputs.subtracting(sources)
+                ForEach(Array(sources) + legacy.sorted(),id:\.self) { token in
                     HStack {
                         Toggle(model.name(token),isOn:Binding(get:{variable.inputs.contains(token)},set:{ selected in
                             if selected { variable.inputs.insert(token) } else { variable.inputs.remove(token) }
-                        }))
+                        })).disabled(model.values[token] == nil && !variable.inputs.contains(token))
                         Spacer()
                         let value = model.values[token]
                         Text(variable.percent ? percent(value) : temperature(value))
