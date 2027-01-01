@@ -8,6 +8,8 @@
 
 ## 中文
 
+**AI 生成说明**　项目作者提出功能需求并决定交互方式。OpenAI Codex 根据这些需求生成和迭代了代码、界面与文档，应用图标由 OpenAI 图像生成工具制作。
+
 风控是为 **2017 款 15 英寸 MacBook Pro（A1707，MacBookPro14,3）** 开发的 macOS 菜单栏工具。它读取 AppleSMC 的温度和转速，按自定义曲线分别计算两个风扇的目标转速。界面使用 SwiftUI 和 AppKit，风扇写入由一个独立的 C 服务完成。
 
 在 macOS 13.7.8 的 Intel MacBookPro14,3 上开发和验证。最低系统版本为 macOS 13。A1707 也包含其他年份的机型，其他机型和 Apple 芯片 Mac 未验证。可用 `sysctl -n hw.model` 查看机型标识符。
@@ -52,6 +54,8 @@
 卸载前，关闭「双风扇控制」和「登录时启动」，点击「移除控制服务」并完成管理员授权，再退出应用并移到废纸篓。应用的设置由 macOS 的 UserDefaults 保存。
 
 ## English
+
+**AI disclosure** — The project author defined the requirements and chose how the app should work. OpenAI Codex generated and iterated on the code, interface and documentation. OpenAI's image generation tool created the app icon.
 
 AirControl is a macOS menu bar utility for the **15-inch MacBook Pro (2017, A1707, MacBookPro14,3)**. It reads temperatures and fan speeds through AppleSMC and computes separate targets for the two fans. The native interface uses SwiftUI and AppKit. A small C service handles fan writes.
 
