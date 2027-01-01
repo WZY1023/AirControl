@@ -1,13 +1,14 @@
 import AppKit
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let status = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
     private let popover = NSPopover()
     private let model = Model()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentViewController = NSHostingController(rootView:Panel(model:model))
         guard let button = status.button else { return }
         button.image = NSImage(systemSymbolName:"fanblades.fill",accessibilityDescription:"风控")
@@ -22,10 +23,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshStatus() {
-        status.button?.contentTintColor = model.hot ? .systemOrange : nil
-        status.button?.toolTip = model.fans.enumerated().map { i, fan in
+        guard let button = status.button else { return }
+        if model.hot != (button.contentTintColor != nil) {
+            button.contentTintColor = model.hot ? .systemOrange : nil
+        }
+        let tooltip = model.fans.enumerated().map { i, fan in
             sides[i] + (fan.valid ? " \(fan.actual/4) RPM" : " —")
         }.joined(separator:"  ")
+        if button.toolTip != tooltip { button.toolTip = tooltip }
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        model.setPanelVisible(true)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        model.setPanelVisible(false)
     }
 
     @objc func toggle() {

@@ -144,6 +144,20 @@ struct Settings: Codable {
             variables.contains{$0.inputs.contains(token)}
     }
 
+    func controlSensors() -> Set<String> {
+        var required = Set(outputs)
+        for mix in variables.reversed() where mix.percent && required.remove(mix.token) != nil {
+            required.formUnion(mix.inputs)
+        }
+        for curve in curves where required.remove(curve.id) != nil {
+            required.insert(curve.source)
+        }
+        for sensor in variables.reversed() where !sensor.percent && required.remove(sensor.token) != nil {
+            required.formUnion(sensor.inputs)
+        }
+        return required.union(["TC0F","TG0D"])
+    }
+
     func evaluate(_ temperatures: [String:Double]) -> [String:Double] {
         var results = temperatures
         func combine(_ variable: Variable) {
@@ -200,16 +214,20 @@ final class Model: ObservableObject {
     @Published var settings: Settings {
         didSet {
             UserDefaults.standard.set(try? JSONEncoder().encode(settings), forKey:"settings")
+            updateControlSensors()
             evaluate()
         }
     }
-    @Published var fans = [Fan(),Fan()]
-    @Published var values = [String:Double]()
+    private(set) var fans = [Fan(),Fan()]
+    private(set) var values = [String:Double]()
     @Published private(set) var enabled = false
     @Published private(set) var busy = false
     private var window = OutputWindow()
     @Published var message = ""
     @Published var sensors = [String]()
+    private var controlSensors = [String]()
+    private var panelVisible = false
+    private var showAllSensors = false
     private var temperatures = [String:Double]()
     private var connection: Int32 = -1
     @Published private(set) var loginEnabled = LoginAgent.enabled
@@ -248,9 +266,9 @@ final class Model: ObservableObject {
             if readSMC(name,"sp78") != .min { sensors.append(name) }
         }
         sensors.sort()
+        updateControlSensors()
         refresh()
-        timer = Timer(timeInterval:1,repeats:true) { [weak self] _ in self?.refresh() }
-        RunLoop.main.add(timer!,forMode:.common)
+        scheduleRefresh()
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main) { [weak self] _ in
             self?.sleeping = true
@@ -286,16 +304,50 @@ final class Model: ObservableObject {
         values = settings.evaluate(temperatures)
     }
 
-    func refresh() {
+    private func updateControlSensors() {
+        let required = settings.controlSensors()
+        controlSensors = sensors.filter { required.contains($0) }
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        guard panelVisible != visible else { return }
+        panelVisible = visible
+        if visible { refresh() }
+        scheduleRefresh()
+    }
+
+    func setFullSampling(_ full: Bool) {
+        guard showAllSensors != full else { return }
+        showAllSensors = full
+        if panelVisible { refresh() }
+    }
+
+    private func scheduleRefresh() {
+        timer?.invalidate()
+        guard !sensors.isEmpty else { return }
+        let interval: TimeInterval = panelVisible || controlling ? 1 : 5
+        let next = Timer(timeInterval:interval,repeats:true) { [weak self] _ in self?.refresh() }
+        next.tolerance = interval == 1 ? 0.05 : 0.5
+        RunLoop.main.add(next,forMode:.common)
+        timer = next
+    }
+
+    private func refresh() {
         guard !sleeping else { return }
+        if panelVisible { objectWillChange.send() }
         let mode = readSMC("FS! ","ui16")
         for i in 0..<2 {
             func speed(_ suffix: String) -> Int32 { readSMC("F\(i)"+suffix,"fpe2") }
-            fans[i] = Fan(minimum:speed("Mn"),maximum:speed("Mx"),actual:speed("Ac"),
-                          target:speed("Tg"),manual:mode >= 0 && mode & (1 << i) != 0)
+            if panelVisible || !fans[i].valid {
+                fans[i].minimum = speed("Mn")
+                fans[i].maximum = speed("Mx")
+                fans[i].target = speed("Tg")
+            }
+            fans[i].actual = speed("Ac")
+            fans[i].manual = mode >= 0 && mode & (1 << i) != 0
         }
         var temperatures = [String:Double]()
-        for sensor in sensors {
+        for sensor in panelVisible && showAllSensors ? sensors : controlSensors {
             let value = Double(readSMC(sensor,"sp78"))/256
             if value > 0 && value <= 125 { temperatures[sensor] = value }
         }
@@ -357,6 +409,7 @@ final class Model: ObservableObject {
     private func startControl() {
         do {
             connection = try FanService.connect()
+            scheduleRefresh()
             sendTargets()
         } catch {
             disconnect("控制服务连接失败，请移除服务后重新启用")
@@ -386,14 +439,18 @@ final class Model: ObservableObject {
             disconnect("")
         } else {
             for i in 0..<2 { fans[i].target = targets[i] }
-            enabled = true
+            if !enabled { enabled = true }
         }
     }
 
     func disconnect(_ reason: String) {
         window.reset()
         enabled = false
-        if controlling { close(connection); connection = -1 }
+        if controlling {
+            close(connection)
+            connection = -1
+            scheduleRefresh()
+        }
         message = reason
     }
 }

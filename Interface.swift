@@ -6,6 +6,7 @@ struct Panel: View {
     @ObservedObject var model: Model
     @State private var tab = 4
     @State private var draft: Preset?
+    private var needsAllSensors: Bool { tab != 4 || draft != nil }
 
     var body: some View {
         VStack(spacing:14) {
@@ -56,6 +57,8 @@ struct Panel: View {
         }
         .padding(18).frame(width:486,height:572,alignment:.top)
         .tint(accent)
+        .onAppear { model.setFullSampling(needsAllSensors) }
+        .onChange(of:needsAllSensors) { model.setFullSampling($0) }
     }
 
     @ViewBuilder private var fanControls: some View {

@@ -18,7 +18,7 @@ done
 iconutil -c icns "$icons" -o "$resources/AirControl.icns"
 clang -Wall -c SMC.c -o "$objects/SMC.o"
 clang -Wall Helper.c "$objects/SMC.o" -framework IOKit -o "$bin/FanWriter"
-swiftc -module-cache-path "$objects/cache" -import-objc-header SMC.h \
+swiftc -O -module-cache-path "$objects/cache" -import-objc-header SMC.h \
     main.swift Model.swift Interface.swift Services.swift "$objects/SMC.o" -framework IOKit -o "$bin/AirControl"
 codesign --force --sign - "$bin/FanWriter"
 codesign --force --sign - "$app"
