@@ -275,6 +275,8 @@ final class Model: ObservableObject {
     @Published private(set) var serviceInstalled = FanService.installed
     private var timer: Timer?
     private var sleeping = false
+    @Published private(set) var resuming = false
+    private var resumeDeadline: TimeInterval = 0
     var statusChanged: (() -> Void)?
     var ready: Bool { fans.allSatisfy(\.valid) && values["TC0F"] != nil }
     var hot: Bool { max(values["TC0F"] ?? 0,values["TG0D"] ?? 0) >= 90 }
@@ -312,13 +314,50 @@ final class Model: ObservableObject {
         scheduleRefresh()
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main) { [weak self] _ in
-            self?.sleeping = true
-            self?.disconnect("已在睡眠前释放控制")
+            self?.prepareForSleep()
         }
         center.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main) { [weak self] _ in
-            self?.sleeping = false
-            self?.refresh()
+            self?.wakeUp()
         }
+    }
+
+    private func prepareForSleep() {
+        guard !sleeping else { return }
+        sleeping = true
+        resuming = enabled || resuming
+        timer?.invalidate()
+        if controlling { sendTargets(release:true) }
+    }
+
+    private func wakeUp() {
+        guard sleeping else { return }
+        sleeping = false
+        // Refresh both hardware limits and readings before reconnecting.
+        fans = [Fan(),Fan()]
+        if resuming {
+            resumeDeadline = ProcessInfo.processInfo.systemUptime + 10
+            message = "正在恢复双风扇控制…"
+        }
+        refresh()
+        scheduleRefresh()
+    }
+
+    private func resumeControl(mode: Int32) {
+        if mode >= 0 && mode & 3 != 0 {
+            resuming = false
+            message = "风扇已处于手动模式，请检查其他控制软件"
+        } else if mode >= 0 && canEnable && serviceInstalled {
+            startControl()
+            if enabled {
+                resuming = false
+                message = ""
+            }
+        }
+        if resuming && ProcessInfo.processInfo.systemUptime >= resumeDeadline {
+            resuming = false
+            message = "唤醒后未能恢复控制，请检查读数和后台服务"
+        }
+        if !resuming { scheduleRefresh() }
     }
 
     func name(_ token: String) -> String {
@@ -365,8 +404,8 @@ final class Model: ObservableObject {
 
     private func scheduleRefresh() {
         timer?.invalidate()
-        guard !sensors.isEmpty else { return }
-        let interval: TimeInterval = panelVisible || controlling ? 1 : 5
+        guard !sleeping, !sensors.isEmpty else { return }
+        let interval: TimeInterval = panelVisible || controlling || resuming ? 1 : 5
         let next = Timer(timeInterval:interval,repeats:true) { [weak self] _ in self?.refresh() }
         next.tolerance = interval == 1 ? 0.05 : 0.5
         RunLoop.main.add(next,forMode:.common)
@@ -403,11 +442,19 @@ final class Model: ObservableObject {
         if controlling {
             if mode < 0 || !ready { disconnect("读取失败，已释放控制") }
             else { sendTargets() }
+        } else if resuming {
+            resumeControl(mode:mode)
         }
         statusChanged?()
     }
 
     func setEnabled(_ requested: Bool) {
+        if resuming && !requested {
+            resuming = false
+            message = ""
+            scheduleRefresh()
+            return
+        }
         guard !busy, requested != enabled else { return }
         if !requested {
             sendTargets(release:true)

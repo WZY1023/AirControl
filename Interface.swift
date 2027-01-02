@@ -80,12 +80,12 @@ struct Panel: View {
         HStack {
             Text("双风扇控制").font(.headline)
             Spacer()
-            if model.busy { ProgressView().controlSize(.small) }
-            Toggle("双风扇控制",isOn:Binding(get:{ model.enabled },set:model.setEnabled))
+            if model.busy || model.resuming { ProgressView().controlSize(.small) }
+            Toggle("双风扇控制",isOn:Binding(get:{ model.enabled || model.resuming },set:model.setEnabled))
                 .labelsHidden().toggleStyle(.switch)
-                .disabled(model.busy || (!model.enabled && !model.canEnable))
+                .disabled(model.busy || (!model.enabled && !model.resuming && !model.canEnable))
         }
-        if !model.canEnable && !model.enabled {
+        if !model.canEnable && !model.enabled && !model.resuming {
             Text("请为两侧选择有有效读数的转速来源").font(.caption).foregroundColor(.orange)
         }
         ForEach(0..<2,id:\.self) { index in
@@ -100,7 +100,7 @@ struct Panel: View {
             Spacer()
             if model.serviceInstalled {
                 Button("移除控制服务") { model.changeService(install:false) }
-                    .disabled(model.enabled || model.busy)
+                    .disabled(model.enabled || model.busy || model.resuming)
             } else {
                 Text("首次启用需授权安装控制服务").font(.caption).foregroundColor(.secondary)
             }

@@ -29,7 +29,7 @@
 1. 退出其他正在控制风扇的软件。点击菜单栏风扇图标，在「风扇控制」选择「静音」或「降温」。
 2. 检查两侧的转速来源和实时读数。新安装默认选择「降温」，窗口平滑为 5 秒。
 3. 打开「双风扇控制」。首次需要管理员授权安装后台服务。服务安装成功后，日常开关和预设切换无需重新授权。
-4. 关闭总开关即可让两侧恢复系统自动控制。应用退出或电脑睡眠时也会释放控制。登录启动只打开应用，需手动开启双风扇控制。
+4. 关闭总开关或退出应用会让两侧恢复系统自动控制。睡眠时会暂时释放控制，唤醒后仅在睡前已开启、读数有效且风扇处于自动模式时恢复控制。登录启动只打开应用，需手动开启双风扇控制。
 
 ### 如何配置
 
@@ -76,7 +76,7 @@ The script builds an ad hoc signed `风控.app` with a multi-resolution icon. Mo
 1. Quit other fan controllers. Click the menu bar fan icon and choose **静音** (Quiet) or **降温** (Cooling) in **风扇控制**.
 2. Check both fans' sources and live readings. A fresh installation selects Cooling with a five-second smoothing window.
 3. Turn on **双风扇控制** (Dual Fan Control). The first activation requires administrator approval to install the helper. Subsequent toggles and preset changes use the installed service.
-4. Turn the switch off to return both fans to automatic control. The app also releases control when it quits or the Mac sleeps. Launch at Login starts monitoring only. Turn on Dual Fan Control when you want to take over.
+4. Turn the switch off or quit the app to return both fans to automatic control. The app releases control during sleep. On wake, it resumes only if control was active before sleep, readings are valid and both fans are in automatic mode. Launch at Login starts monitoring only. Turn on Dual Fan Control when you want to take over.
 
 ### Configuration
 
